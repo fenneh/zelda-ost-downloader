@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from zelda_music_downloader import (
     create_directory,
@@ -78,7 +79,8 @@ def test_download_file_request_exception_returns_false():
     with tempfile.TemporaryDirectory() as tmp:
         filepath = Path(tmp) / "track.mp3"
         with patch(
-            "zelda_music_downloader.requests.get", side_effect=Exception("timeout")
+            "zelda_music_downloader.requests.get",
+            side_effect=requests.exceptions.ConnectionError("timeout"),
         ):
             result = download_file("http://example.com/track.mp3", filepath)
         assert result is False
@@ -89,7 +91,9 @@ def test_download_file_cleans_up_partial_file_on_error():
         filepath = Path(tmp) / "track.mp3"
         response = MagicMock()
         response.status_code = 200
-        response.iter_content.side_effect = Exception("connection dropped")
+        response.iter_content.side_effect = requests.exceptions.ChunkedEncodingError(
+            "connection dropped"
+        )
         with patch("zelda_music_downloader.requests.get", return_value=response):
             result = download_file("http://example.com/track.mp3", filepath)
         assert result is False

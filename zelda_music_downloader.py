@@ -24,8 +24,8 @@ def download_file(url: str, filepath: Path) -> bool:
                         f.write(chunk)
             return True
         return False
-    except Exception as e:
-        print(f"Error downloading {url}: {str(e)}")
+    except (requests.RequestException, OSError) as e:
+        print(f"Error downloading {url}: {e!s}")
         Path(filepath).unlink(missing_ok=True)
         return False
 
