@@ -5,6 +5,8 @@ from urllib.parse import unquote
 import requests
 from bs4 import BeautifulSoup
 
+REQUEST_TIMEOUT = 30
+
 
 def create_directory(path: Path | str) -> None:
     Path(path).mkdir(parents=True, exist_ok=True)
@@ -16,7 +18,7 @@ def sanitize_filename(filename: str) -> str:
 
 def download_file(url: str, filepath: Path) -> bool:
     try:
-        response = requests.get(url, stream=True)
+        response = requests.get(url, stream=True, timeout=REQUEST_TIMEOUT)
         if response.status_code == 200:
             with open(filepath, "wb") as f:
                 for chunk in response.iter_content(chunk_size=8192):
@@ -32,7 +34,7 @@ def download_file(url: str, filepath: Path) -> bool:
 
 def get_album_urls() -> list[str]:
     base_url = "https://zeldauniverse.net/media/music/"
-    response = requests.get(base_url)
+    response = requests.get(base_url, timeout=REQUEST_TIMEOUT)
     soup = BeautifulSoup(response.text, "html.parser")
 
     album_links = []
@@ -45,7 +47,7 @@ def get_album_urls() -> list[str]:
 
 
 def process_album_page(album_url: str) -> list[tuple[str, str]]:
-    response = requests.get(album_url)
+    response = requests.get(album_url, timeout=REQUEST_TIMEOUT)
     soup = BeautifulSoup(response.text, "html.parser")
 
     mp3_links = []
