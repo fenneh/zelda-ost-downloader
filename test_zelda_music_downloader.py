@@ -78,12 +78,16 @@ def test_download_file_non_200_returns_false():
 def test_download_file_request_exception_returns_false():
     with tempfile.TemporaryDirectory() as tmp:
         filepath = Path(tmp) / "track.mp3"
-        with patch(
-            "zelda_music_downloader.requests.get",
-            side_effect=requests.exceptions.ConnectionError("timeout"),
+        with (
+            patch(
+                "zelda_music_downloader.requests.get",
+                side_effect=requests.exceptions.ConnectionError("timeout"),
+            ) as mock_get,
+            patch("zelda_music_downloader.time.sleep"),
         ):
             result = download_file("http://example.com/track.mp3", filepath)
         assert result is False
+        assert mock_get.call_count == 3
 
 
 def test_download_file_cleans_up_partial_file_on_error():
@@ -94,10 +98,43 @@ def test_download_file_cleans_up_partial_file_on_error():
         response.iter_content.side_effect = requests.exceptions.ChunkedEncodingError(
             "connection dropped"
         )
-        with patch("zelda_music_downloader.requests.get", return_value=response):
+        with (
+            patch("zelda_music_downloader.requests.get", return_value=response),
+            patch("zelda_music_downloader.time.sleep"),
+        ):
             result = download_file("http://example.com/track.mp3", filepath)
         assert result is False
         assert not filepath.exists()
+
+
+def test_download_file_retries_and_succeeds():
+    with tempfile.TemporaryDirectory() as tmp:
+        filepath = Path(tmp) / "track.mp3"
+        with (
+            patch(
+                "zelda_music_downloader.requests.get",
+                side_effect=[
+                    requests.exceptions.ConnectionError("timeout"),
+                    _mock_response(200, [b"data"]),
+                ],
+            ) as mock_get,
+            patch("zelda_music_downloader.time.sleep") as mock_sleep,
+        ):
+            result = download_file("http://example.com/track.mp3", filepath)
+        assert result is True
+        assert filepath.read_bytes() == b"data"
+        assert mock_get.call_count == 2
+        mock_sleep.assert_called_once_with(2)
+
+
+def test_download_file_non_200_does_not_retry():
+    with tempfile.TemporaryDirectory() as tmp:
+        filepath = Path(tmp) / "track.mp3"
+        with patch("zelda_music_downloader.requests.get") as mock_get:
+            mock_get.return_value = _mock_response(404)
+            result = download_file("http://example.com/track.mp3", filepath)
+        assert result is False
+        assert mock_get.call_count == 1
 
 
 def test_download_file_skips_empty_chunks():

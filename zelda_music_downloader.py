@@ -1,4 +1,5 @@
 import re
+import time
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -6,6 +7,7 @@ import requests
 from bs4 import BeautifulSoup
 
 REQUEST_TIMEOUT = 30
+MAX_RETRIES = 3
 
 
 def create_directory(path: Path | str) -> None:
@@ -16,20 +18,24 @@ def sanitize_filename(filename: str) -> str:
     return re.sub(r'[<>:"/\\|?*]', "", filename)
 
 
-def download_file(url: str, filepath: Path) -> bool:
-    try:
-        response = requests.get(url, stream=True, timeout=REQUEST_TIMEOUT)
-        if response.status_code == 200:
-            with open(filepath, "wb") as f:
-                for chunk in response.iter_content(chunk_size=8192):
-                    if chunk:
-                        f.write(chunk)
-            return True
-        return False
-    except (requests.RequestException, OSError) as e:
-        print(f"Error downloading {url}: {e!s}")
-        Path(filepath).unlink(missing_ok=True)
-        return False
+def download_file(url: str, filepath: Path, max_retries: int = MAX_RETRIES) -> bool:
+    for attempt in range(1, max_retries + 1):
+        try:
+            response = requests.get(url, stream=True, timeout=REQUEST_TIMEOUT)
+            if response.status_code == 200:
+                with open(filepath, "wb") as f:
+                    for chunk in response.iter_content(chunk_size=8192):
+                        if chunk:
+                            f.write(chunk)
+                return True
+            return False
+        except (requests.RequestException, OSError) as e:
+            print(f"Error downloading {url} (attempt {attempt}/{max_retries}): {e!s}")
+            Path(filepath).unlink(missing_ok=True)
+            if attempt == max_retries:
+                return False
+            time.sleep(2**attempt)
+    return False
 
 
 def get_album_urls() -> list[str]:
