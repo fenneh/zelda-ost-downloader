@@ -8,6 +8,10 @@ from bs4 import BeautifulSoup
 
 REQUEST_TIMEOUT = 30
 MAX_RETRIES = 3
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
+)
 
 
 def create_directory(path: Path | str) -> None:
@@ -40,7 +44,9 @@ def download_file(url: str, filepath: Path, max_retries: int = MAX_RETRIES) -> b
 
 def get_album_urls() -> list[str]:
     base_url = "https://zeldauniverse.net/media/music/"
-    response = requests.get(base_url, timeout=REQUEST_TIMEOUT)
+    response = requests.get(
+        base_url, timeout=REQUEST_TIMEOUT, headers={"User-Agent": USER_AGENT}
+    )
     soup = BeautifulSoup(response.text, "html.parser")
 
     album_links = []
@@ -53,7 +59,9 @@ def get_album_urls() -> list[str]:
 
 
 def process_album_page(album_url: str) -> list[tuple[str, str]]:
-    response = requests.get(album_url, timeout=REQUEST_TIMEOUT)
+    response = requests.get(
+        album_url, timeout=REQUEST_TIMEOUT, headers={"User-Agent": USER_AGENT}
+    )
     soup = BeautifulSoup(response.text, "html.parser")
 
     mp3_links = []
