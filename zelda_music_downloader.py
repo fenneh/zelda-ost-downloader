@@ -42,27 +42,29 @@ def download_file(url: str, filepath: Path, max_retries: int = MAX_RETRIES) -> b
     return False
 
 
+def fetch_soup(url: str) -> BeautifulSoup:
+    response = requests.get(
+        url, timeout=REQUEST_TIMEOUT, headers={"User-Agent": USER_AGENT}
+    )
+    response.raise_for_status()
+    return BeautifulSoup(response.text, "html.parser")
+
+
 def get_album_urls() -> list[str]:
     base_url = "https://zeldauniverse.net/media/music/"
-    response = requests.get(
-        base_url, timeout=REQUEST_TIMEOUT, headers={"User-Agent": USER_AGENT}
-    )
-    soup = BeautifulSoup(response.text, "html.parser")
+    soup = fetch_soup(base_url)
 
     album_links = []
     for link in soup.find_all("a", href=True):
         href = link["href"]
-        if "/media/music/" in href and href != base_url:
+        if "/media/music/" in href and href != base_url and "/feed/" not in href:
             album_links.append(href)
 
     return album_links
 
 
 def process_album_page(album_url: str) -> list[tuple[str, str]]:
-    response = requests.get(
-        album_url, timeout=REQUEST_TIMEOUT, headers={"User-Agent": USER_AGENT}
-    )
-    soup = BeautifulSoup(response.text, "html.parser")
+    soup = fetch_soup(album_url)
 
     mp3_links = []
     for link in soup.find_all("a", href=True):
@@ -73,11 +75,14 @@ def process_album_page(album_url: str) -> list[tuple[str, str]]:
     return mp3_links
 
 
-def main():
+def main() -> None:
     base_dir = Path("zelda_music")
     create_directory(base_dir)
 
-    album_urls = get_album_urls()
+    try:
+        album_urls = get_album_urls()
+    except requests.RequestException as e:
+        raise SystemExit(f"Failed to fetch album list: {e!s}") from e
     print(f"Found {len(album_urls)} albums")
 
     for album_url in album_urls:
@@ -87,7 +92,11 @@ def main():
         album_dir = base_dir / sanitize_filename(album_name)
         create_directory(album_dir)
 
-        mp3_links = process_album_page(album_url)
+        try:
+            mp3_links = process_album_page(album_url)
+        except requests.RequestException as e:
+            print(f"Failed to fetch album page {album_url}: {e!s}")
+            continue
         print(f"Found {len(mp3_links)} tracks")
 
         for mp3_url, filename in mp3_links:

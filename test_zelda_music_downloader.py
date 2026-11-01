@@ -152,6 +152,12 @@ def _mock_html_response(html):
     return response
 
 
+def _mock_error_response(status_code=403):
+    response = MagicMock()
+    response.raise_for_status.side_effect = requests.HTTPError(f"{status_code} Error")
+    return response
+
+
 _BASE_URL = "https://zeldauniverse.net/media/music/"
 
 _ALBUM_PAGE_HTML = """
@@ -159,6 +165,7 @@ _ALBUM_PAGE_HTML = """
   <a href="https://zeldauniverse.net/media/music/">Music</a>
   <a href="https://zeldauniverse.net/media/music/ocarina-of-time/">Ocarina of Time</a>
   <a href="https://zeldauniverse.net/media/music/majoras-mask/">Majora's Mask</a>
+  <a href="https://zeldauniverse.net/media/music/feed/">Feed</a>
   <a href="https://zeldauniverse.net/about/">About</a>
 </body></html>
 """
@@ -184,6 +191,20 @@ def test_get_album_urls_excludes_unrelated_links():
         mock_get.return_value = _mock_html_response(_ALBUM_PAGE_HTML)
         urls = get_album_urls()
     assert "https://zeldauniverse.net/about/" not in urls
+
+
+def test_get_album_urls_excludes_feed():
+    with patch("zelda_music_downloader.requests.get") as mock_get:
+        mock_get.return_value = _mock_html_response(_ALBUM_PAGE_HTML)
+        urls = get_album_urls()
+    assert "https://zeldauniverse.net/media/music/feed/" not in urls
+
+
+def test_get_album_urls_raises_on_http_error():
+    with patch("zelda_music_downloader.requests.get") as mock_get:
+        mock_get.return_value = _mock_error_response(403)
+        with pytest.raises(requests.HTTPError):
+            get_album_urls()
 
 
 _TRACK_PAGE_HTML = """
@@ -238,6 +259,13 @@ def test_process_album_page_excludes_non_mp3():
     assert "https://zeldauniverse.net/media/music/ocarina-of-time/" not in urls
 
 
+def test_process_album_page_raises_on_http_error():
+    with patch("zelda_music_downloader.requests.get") as mock_get:
+        mock_get.return_value = _mock_error_response(503)
+        with pytest.raises(requests.HTTPError):
+            process_album_page("https://zeldauniverse.net/media/music/ocarina-of-time/")
+
+
 _ALBUM_URL = "https://zeldauniverse.net/media/music/ocarina-of-time/"
 _MP3_URL = "https://zeldauniverse.s3.amazonaws.com/oot/01.mp3"
 _MP3_FILENAME = "01 Title Theme.mp3"
@@ -267,6 +295,38 @@ def test_main_skips_existing_track():
     ):
         main()
     mock_dl.assert_not_called()
+
+
+def test_main_exits_when_album_list_fetch_fails():
+    with (
+        patch(
+            "zelda_music_downloader.get_album_urls",
+            side_effect=requests.exceptions.HTTPError("403 Error"),
+        ),
+        patch("zelda_music_downloader.create_directory"),
+        pytest.raises(SystemExit, match="Failed to fetch album list"),
+    ):
+        main()
+
+
+def test_main_continues_when_album_page_fetch_fails():
+    other_album = "https://zeldauniverse.net/media/music/majoras-mask/"
+    with (
+        patch(
+            "zelda_music_downloader.get_album_urls",
+            return_value=[other_album, _ALBUM_URL],
+        ),
+        patch(
+            "zelda_music_downloader.process_album_page",
+            side_effect=[requests.exceptions.ConnectionError("timeout"), _MP3_TRACK],
+        ),
+        patch("zelda_music_downloader.create_directory"),
+        patch("pathlib.Path.exists", return_value=False),
+        patch("zelda_music_downloader.download_file", return_value=True) as mock_dl,
+    ):
+        main()
+    mock_dl.assert_called_once()
+    assert mock_dl.call_args[0][0] == _MP3_URL
 
 
 def test_main_creates_base_directory():
