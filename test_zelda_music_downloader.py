@@ -8,6 +8,7 @@ import requests
 from zelda_music_downloader import (
     create_directory,
     download_file,
+    fetch_soup,
     get_album_urls,
     main,
     process_album_page,
@@ -154,11 +155,71 @@ def _mock_html_response(html):
 
 def _mock_error_response(status_code=403):
     response = MagicMock()
-    response.raise_for_status.side_effect = requests.HTTPError(f"{status_code} Error")
+    response.status_code = status_code
+    response.raise_for_status.side_effect = requests.HTTPError(
+        f"{status_code} Error", response=response
+    )
     return response
 
 
 _BASE_URL = "https://zeldauniverse.net/media/music/"
+
+
+def test_fetch_soup_retries_connection_errors():
+    with (
+        patch(
+            "zelda_music_downloader.requests.get",
+            side_effect=[
+                requests.exceptions.ConnectionError("reset"),
+                _mock_html_response("<html></html>"),
+            ],
+        ) as mock_get,
+        patch("zelda_music_downloader.time.sleep") as mock_sleep,
+    ):
+        fetch_soup(_BASE_URL)
+    assert mock_get.call_count == 2
+    mock_sleep.assert_called_once_with(2)
+
+
+def test_fetch_soup_retries_server_errors():
+    with (
+        patch(
+            "zelda_music_downloader.requests.get",
+            side_effect=[
+                _mock_error_response(503),
+                _mock_html_response("<html></html>"),
+            ],
+        ) as mock_get,
+        patch("zelda_music_downloader.time.sleep"),
+    ):
+        fetch_soup(_BASE_URL)
+    assert mock_get.call_count == 2
+
+
+def test_fetch_soup_does_not_retry_client_errors():
+    with (
+        patch(
+            "zelda_music_downloader.requests.get",
+            return_value=_mock_error_response(403),
+        ) as mock_get,
+        pytest.raises(requests.HTTPError),
+    ):
+        fetch_soup(_BASE_URL)
+    assert mock_get.call_count == 1
+
+
+def test_fetch_soup_raises_after_max_retries():
+    with (
+        patch(
+            "zelda_music_downloader.requests.get",
+            side_effect=requests.exceptions.Timeout("slow"),
+        ) as mock_get,
+        patch("zelda_music_downloader.time.sleep"),
+        pytest.raises(requests.exceptions.Timeout),
+    ):
+        fetch_soup(_BASE_URL)
+    assert mock_get.call_count == 3
+
 
 _ALBUM_PAGE_HTML = """
 <html><body>
@@ -260,7 +321,10 @@ def test_process_album_page_excludes_non_mp3():
 
 
 def test_process_album_page_raises_on_http_error():
-    with patch("zelda_music_downloader.requests.get") as mock_get:
+    with (
+        patch("zelda_music_downloader.requests.get") as mock_get,
+        patch("zelda_music_downloader.time.sleep"),
+    ):
         mock_get.return_value = _mock_error_response(503)
         with pytest.raises(requests.HTTPError):
             process_album_page("https://zeldauniverse.net/media/music/ocarina-of-time/")

@@ -42,12 +42,28 @@ def download_file(url: str, filepath: Path, max_retries: int = MAX_RETRIES) -> b
     return False
 
 
-def fetch_soup(url: str) -> BeautifulSoup:
-    response = requests.get(
-        url, timeout=REQUEST_TIMEOUT, headers={"User-Agent": USER_AGENT}
-    )
-    response.raise_for_status()
-    return BeautifulSoup(response.text, "html.parser")
+def is_transient(error: requests.RequestException) -> bool:
+    response = error.response
+    if response is None:
+        return True
+    return response.status_code == 429 or response.status_code >= 500
+
+
+def fetch_soup(url: str, max_retries: int = MAX_RETRIES) -> BeautifulSoup:
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            response = requests.get(
+                url, timeout=REQUEST_TIMEOUT, headers={"User-Agent": USER_AGENT}
+            )
+            response.raise_for_status()
+            return BeautifulSoup(response.text, "html.parser")
+        except requests.RequestException as e:
+            if attempt >= max_retries or not is_transient(e):
+                raise
+            print(f"Retrying {url} (attempt {attempt}/{max_retries}): {e!s}")
+            time.sleep(2**attempt)
 
 
 def get_album_urls() -> list[str]:
