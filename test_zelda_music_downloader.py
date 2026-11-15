@@ -138,6 +138,43 @@ def test_download_file_non_200_does_not_retry():
         assert mock_get.call_count == 1
 
 
+@pytest.mark.parametrize("status_code", [429, 503])
+def test_download_file_retries_transient_errors(status_code):
+    with tempfile.TemporaryDirectory() as tmp:
+        filepath = Path(tmp) / "track.mp3"
+        with (
+            patch(
+                "zelda_music_downloader.requests.get",
+                side_effect=[
+                    _mock_response(status_code),
+                    _mock_response(200, [b"data"]),
+                ],
+            ) as mock_get,
+            patch("zelda_music_downloader.time.sleep") as mock_sleep,
+        ):
+            result = download_file("http://example.com/track.mp3", filepath)
+        assert result is True
+        assert filepath.read_bytes() == b"data"
+        assert mock_get.call_count == 2
+        mock_sleep.assert_called_once_with(2)
+
+
+def test_download_file_gives_up_after_max_transient_errors():
+    with tempfile.TemporaryDirectory() as tmp:
+        filepath = Path(tmp) / "track.mp3"
+        with (
+            patch(
+                "zelda_music_downloader.requests.get",
+                return_value=_mock_response(503),
+            ) as mock_get,
+            patch("zelda_music_downloader.time.sleep"),
+        ):
+            result = download_file("http://example.com/track.mp3", filepath)
+        assert result is False
+        assert not filepath.exists()
+        assert mock_get.call_count == 3
+
+
 def test_download_file_skips_empty_chunks():
     with tempfile.TemporaryDirectory() as tmp:
         filepath = Path(tmp) / "track.mp3"

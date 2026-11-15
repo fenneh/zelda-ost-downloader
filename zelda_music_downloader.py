@@ -32,21 +32,30 @@ def download_file(url: str, filepath: Path, max_retries: int = MAX_RETRIES) -> b
                         if chunk:
                             f.write(chunk)
                 return True
-            return False
+            if attempt == max_retries or not is_transient_status(response.status_code):
+                return False
+            print(
+                f"Retrying {url} (attempt {attempt}/{max_retries}): "
+                f"HTTP {response.status_code}"
+            )
         except (requests.RequestException, OSError) as e:
             print(f"Error downloading {url} (attempt {attempt}/{max_retries}): {e!s}")
             Path(filepath).unlink(missing_ok=True)
             if attempt == max_retries:
                 return False
-            time.sleep(2**attempt)
+        time.sleep(2**attempt)
     return False
+
+
+def is_transient_status(status_code: int) -> bool:
+    return status_code == 429 or status_code >= 500
 
 
 def is_transient(error: requests.RequestException) -> bool:
     response = error.response
     if response is None:
         return True
-    return response.status_code == 429 or response.status_code >= 500
+    return is_transient_status(response.status_code)
 
 
 def fetch_soup(url: str, max_retries: int = MAX_RETRIES) -> BeautifulSoup:
