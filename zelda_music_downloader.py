@@ -23,14 +23,16 @@ def sanitize_filename(filename: str) -> str:
 
 
 def download_file(url: str, filepath: Path, max_retries: int = MAX_RETRIES) -> bool:
+    part = filepath.with_name(filepath.name + ".part")
     for attempt in range(1, max_retries + 1):
         try:
             response = requests.get(url, stream=True, timeout=REQUEST_TIMEOUT)
             if response.status_code == 200:
-                with open(filepath, "wb") as f:
+                with open(part, "wb") as f:
                     for chunk in response.iter_content(chunk_size=8192):
                         if chunk:
                             f.write(chunk)
+                part.replace(filepath)
                 return True
             if attempt == max_retries or not is_transient_status(response.status_code):
                 return False
@@ -40,7 +42,7 @@ def download_file(url: str, filepath: Path, max_retries: int = MAX_RETRIES) -> b
             )
         except (requests.RequestException, OSError) as e:
             print(f"Error downloading {url} (attempt {attempt}/{max_retries}): {e!s}")
-            Path(filepath).unlink(missing_ok=True)
+            part.unlink(missing_ok=True)
             if attempt == max_retries:
                 return False
         time.sleep(2**attempt)

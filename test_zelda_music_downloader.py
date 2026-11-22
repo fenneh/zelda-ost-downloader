@@ -108,6 +108,51 @@ def test_download_file_cleans_up_partial_file_on_error():
         assert not filepath.exists()
 
 
+def test_download_file_leaves_no_part_file_on_success():
+    with tempfile.TemporaryDirectory() as tmp:
+        filepath = Path(tmp) / "track.mp3"
+        with patch("zelda_music_downloader.requests.get") as mock_get:
+            mock_get.return_value = _mock_response(200, [b"data"])
+            download_file("http://example.com/track.mp3", filepath)
+        assert not filepath.with_name("track.mp3.part").exists()
+
+
+def test_download_file_failure_leaves_no_part_file():
+    with tempfile.TemporaryDirectory() as tmp:
+        filepath = Path(tmp) / "track.mp3"
+        response = MagicMock()
+        response.status_code = 200
+        response.iter_content.side_effect = requests.exceptions.ChunkedEncodingError(
+            "connection dropped"
+        )
+        with (
+            patch("zelda_music_downloader.requests.get", return_value=response),
+            patch("zelda_music_downloader.time.sleep"),
+        ):
+            result = download_file("http://example.com/track.mp3", filepath)
+        assert result is False
+        assert not filepath.with_name("track.mp3.part").exists()
+
+
+def test_download_file_interrupted_download_is_not_treated_as_complete():
+    with tempfile.TemporaryDirectory() as tmp:
+        filepath = Path(tmp) / "track.mp3"
+
+        def interrupted_chunks(*args, **kwargs):
+            yield b"partial"
+            raise KeyboardInterrupt
+
+        response = MagicMock()
+        response.status_code = 200
+        response.iter_content.side_effect = interrupted_chunks
+        with (
+            patch("zelda_music_downloader.requests.get", return_value=response),
+            pytest.raises(KeyboardInterrupt),
+        ):
+            download_file("http://example.com/track.mp3", filepath)
+        assert not filepath.exists()
+
+
 def test_download_file_retries_and_succeeds():
     with tempfile.TemporaryDirectory() as tmp:
         filepath = Path(tmp) / "track.mp3"
