@@ -27,6 +27,7 @@ from zelda_music_downloader import (
         ("file|with|pipes.mp3", "filewithpipes.mp3"),
         ("file?with?questions.mp3", "filewithquestions.mp3"),
         ("file*with*stars.mp3", "filewithstars.mp3"),
+        ("file\x00with\nctrl\rchars.mp3", "filewithctrlchars.mp3"),
         ("", ""),
         ("already clean.mp3", "already clean.mp3"),
     ],
@@ -151,6 +152,18 @@ def test_download_file_interrupted_download_is_not_treated_as_complete():
         ):
             download_file("http://example.com/track.mp3", filepath)
         assert not filepath.exists()
+        assert not filepath.with_name("track.mp3.part").exists()
+        response.close.assert_called_once()
+
+
+@pytest.mark.parametrize("status_code", [200, 404])
+def test_download_file_closes_streamed_response(status_code):
+    with tempfile.TemporaryDirectory() as tmp:
+        filepath = Path(tmp) / "track.mp3"
+        response = _mock_response(status_code, [b"data"])
+        with patch("zelda_music_downloader.requests.get", return_value=response):
+            download_file("http://example.com/track.mp3", filepath)
+        response.close.assert_called_once()
 
 
 def test_download_file_retries_and_succeeds():
@@ -350,6 +363,27 @@ def test_get_album_urls_raises_on_http_error():
             get_album_urls()
 
 
+def test_get_album_urls_deduplicates_resolves_relative_and_filters_hosts():
+    html = """
+    <html><body>
+      <a href="/media/music/">Base relative</a>
+      <a href="https://zeldauniverse.net/media/music/#content">Base fragment</a>
+      <a href="https://zeldauniverse.net/media/music/ocarina-of-time/">OoT img</a>
+      <a href="https://zeldauniverse.net/media/music/ocarina-of-time/#top">OoT dup</a>
+      <a href="/media/music/wind-waker/">Wind Waker</a>
+      <a href="https://evil.example.com/media/music/fake/">Spoofed</a>
+      <a href="https://zeldauniverse.net/media/music/feed">Feed no slash</a>
+    </body></html>
+    """
+    with patch("zelda_music_downloader.requests.get") as mock_get:
+        mock_get.return_value = _mock_html_response(html)
+        urls = get_album_urls()
+    assert urls == [
+        "https://zeldauniverse.net/media/music/ocarina-of-time/",
+        "https://zeldauniverse.net/media/music/wind-waker/",
+    ]
+
+
 _TRACK_PAGE_HTML = """
 <html><body>
   <a href="https://zeldauniverse.s3.amazonaws.com/oot/01%20Title%20Theme.mp3">Title Theme</a>
@@ -410,6 +444,33 @@ def test_process_album_page_raises_on_http_error():
         mock_get.return_value = _mock_error_response(503)
         with pytest.raises(requests.HTTPError):
             process_album_page("https://zeldauniverse.net/media/music/ocarina-of-time/")
+
+
+def test_process_album_page_rejects_spoofed_hosts_and_deduplicates():
+    html = """
+    <html><body>
+      <a href="https://zeldauniverse.s3.amazonaws.com/oot/01%20Title.mp3">Play</a>
+      <a href="https://zeldauniverse.s3.amazonaws.com/oot/01%20Title.mp3">Download</a>
+      <a href="https://zeldauniverse.s3.amazonaws.com/oot/02%20Bonus.MP3?v=1">Bonus</a>
+      <a href="https://evil.example.com/zeldauniverse.s3.amazonaws.com/bad.mp3">Path spoof</a>
+      <a href="https://zeldauniverse.s3.amazonaws.com.evil.example.com/bad.mp3">Host spoof</a>
+    </body></html>
+    """
+    with patch("zelda_music_downloader.requests.get") as mock_get:
+        mock_get.return_value = _mock_html_response(html)
+        links = process_album_page(
+            "https://zeldauniverse.net/media/music/ocarina-of-time/"
+        )
+    assert links == [
+        (
+            "https://zeldauniverse.s3.amazonaws.com/oot/01%20Title.mp3",
+            "01 Title.mp3",
+        ),
+        (
+            "https://zeldauniverse.s3.amazonaws.com/oot/02%20Bonus.MP3?v=1",
+            "02 Bonus.MP3",
+        ),
+    ]
 
 
 _ALBUM_URL = "https://zeldauniverse.net/media/music/ocarina-of-time/"
@@ -486,3 +547,64 @@ def test_main_creates_base_directory():
         main()
     dirs_created = [str(call[0][0]) for call in mock_mkdir.call_args_list]
     assert "zelda_music" in dirs_created
+
+
+def test_main_skips_empty_album_dir_when_fetch_fails_or_empty():
+    empty_album = "https://zeldauniverse.net/media/music/empty-page/"
+    failed_album = "https://zeldauniverse.net/media/music/broken-page/"
+    with (
+        patch(
+            "zelda_music_downloader.get_album_urls",
+            return_value=[failed_album, empty_album],
+        ),
+        patch(
+            "zelda_music_downloader.process_album_page",
+            side_effect=[requests.exceptions.ConnectionError("timeout"), []],
+        ),
+        patch("zelda_music_downloader.create_directory") as mock_mkdir,
+        patch("zelda_music_downloader.download_file") as mock_dl,
+    ):
+        main()
+    dirs_created = [str(call[0][0]) for call in mock_mkdir.call_args_list]
+    assert dirs_created == ["zelda_music"]
+    mock_dl.assert_not_called()
+
+
+def test_main_skips_traversal_album_and_track_names():
+    traversal_album = "https://zeldauniverse.net/media/music/..%2F/"
+    bad_tracks = [
+        (_MP3_URL, ".."),
+        (_MP3_URL, "???"),
+        (_MP3_URL, _MP3_FILENAME),
+    ]
+    with (
+        patch(
+            "zelda_music_downloader.get_album_urls",
+            return_value=[traversal_album, _ALBUM_URL],
+        ),
+        patch("zelda_music_downloader.process_album_page", return_value=bad_tracks),
+        patch("zelda_music_downloader.create_directory") as mock_mkdir,
+        patch("pathlib.Path.exists", return_value=False),
+        patch("zelda_music_downloader.download_file", return_value=True) as mock_dl,
+    ):
+        main()
+    dirs_created = [str(call[0][0]) for call in mock_mkdir.call_args_list]
+    assert dirs_created == ["zelda_music", str(Path("zelda_music") / "Ocarina Of Time")]
+    mock_dl.assert_called_once()
+    assert mock_dl.call_args[0][1] == (
+        Path("zelda_music") / "Ocarina Of Time" / _MP3_FILENAME
+    )
+
+
+def test_main_unquotes_album_name():
+    encoded_album = "https://zeldauniverse.net/media/music/link%27s-awakening/"
+    with (
+        patch("zelda_music_downloader.get_album_urls", return_value=[encoded_album]),
+        patch("zelda_music_downloader.process_album_page", return_value=_MP3_TRACK),
+        patch("zelda_music_downloader.create_directory") as mock_mkdir,
+        patch("pathlib.Path.exists", return_value=False),
+        patch("zelda_music_downloader.download_file", return_value=True),
+    ):
+        main()
+    dirs_created = [str(call[0][0]) for call in mock_mkdir.call_args_list]
+    assert str(Path("zelda_music") / "Link'S Awakening") in dirs_created
